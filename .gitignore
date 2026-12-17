@@ -1,0 +1,11 @@
+# Binaries
+/cam-detector
+*.exe
+
+# Env / secrets
+.env
+.env.*
+
+# Go
+*.test
+*.out

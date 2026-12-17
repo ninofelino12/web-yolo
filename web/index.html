@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>cam-detector</title>
+  <style>
+    :root { color-scheme: light; font-family: Inter, system-ui, sans-serif; }
+    body { margin: 0; background: #0f172a; color: #e2e8f0; }
+    main { max-width: 480px; margin: 0 auto; padding: 16px; }
+    h1 { margin: 0 0 12px; font-size: 20px; }
+    .video-wrap { position: relative; background: #000; border-radius: 12px; overflow: hidden; }
+    video { width: 100%; display: block; }
+    .badge {
+      position: absolute; top: 12px; left: 12px;
+      padding: 8px 14px; border-radius: 999px; font-weight: 700; font-size: 16px;
+      background: #334155; color: #fff; display: none;
+    }
+    .badge.person { background: #dc2626; }
+    .badge.animal { background: #16a34a; }
+    .controls { display: flex; gap: 8px; margin-top: 12px; }
+    button { flex: 1; padding: 12px; border: 0; border-radius: 8px; background: #2563eb; color: #fff; font-weight: 600; cursor: pointer; }
+    button.secondary { background: #475569; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .status { margin-top: 10px; font-size: 14px; color: #94a3b8; min-height: 18px; }
+    canvas { display: none; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Deteksi Orang &amp; Binatang</h1>
+  <div class="video-wrap">
+    <video id="video" autoplay playsinline muted></video>
+    <div id="badge" class="badge"></div>
+  </div>
+  <div class="controls">
+    <button id="toggle">Mulai Deteksi</button>
+    <button id="switch" class="secondary">Ganti Kamera</button>
+  </div>
+  <div id="status" class="status">Tekan Mulai Deteksi untuk memulai.</div>
+  <canvas id="canvas"></canvas>
+</main>
+<script>
+  const video = document.getElementById('video');
+  const canvas = document.getElementById('canvas');
+  const ctx = canvas.getContext('2d');
+  const badge = document.getElementById('badge');
+  const status = document.getElementById('status');
+  const toggle = document.getElementById('toggle');
+  const switchBtn = document.getElementById('switch');
+
+  let stream = null;
+  let facingMode = 'environment';
+  let detecting = false;
+  let timer = null;
+
+  async function startCamera() {
+    if (stream) { stream.getTracks().forEach(t => t.stop()); }
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode } });
+    video.srcObject = stream;
+    await video.play();
+  }
+
+  function stopCamera() {
+    if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  }
+
+  function showBadge(category, label) {
+    if (!label) { badge.style.display = 'none'; return; }
+    badge.textContent = label;
+    badge.className = 'badge ' + (category === 'person' ? 'person' : (category === 'animal' ? 'animal' : ''));
+    badge.style.display = 'block';
+  }
+
+  async function detectOnce() {
+    if (!detecting || !video.videoWidth) return;
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    ctx.drawImage(video, 0, 0);
+    const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.75));
+    if (!blob) return;
+    try {
+      const resp = await fetch('/api/detect', { method: 'POST', body: blob, headers: { 'content-type': 'image/jpeg' } });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'gagal');
+      showBadge(data.category, data.label);
+      status.textContent = data.category === 'none' ? 'Tidak ada objek' : (data.category + ' (' + (data.score||0).toFixed(2) + ')');
+    } catch (e) {
+      status.textContent = 'Error: ' + e.message;
+    }
+  }
+
+  toggle.addEventListener('click', async () => {
+    if (detecting) {
+      detecting = false;
+      clearInterval(timer); timer = null;
+      toggle.textContent = 'Mulai Deteksi';
+      status.textContent = 'Deteksi dihentikan.';
+      showBadge('none', '');
+      return;
+    }
+    try {
+      await startCamera();
+    } catch (e) {
+      status.textContent = 'Gagal akses kamera: ' + e.message;
+      return;
+    }
+    detecting = true;
+    toggle.textContent = 'Stop Deteksi';
+    status.textContent = 'Deteksi aktif...';
+    timer = setInterval(detectOnce, 700);
+    detectOnce();
+  });
+
+  switchBtn.addEventListener('click', async () => {
+    facingMode = facingMode === 'environment' ? 'user' : 'environment';
+    if (stream) {
+      try { await startCamera(); } catch (e) { status.textContent = 'Gagal ganti kamera: ' + e.message; }
+    }
+  });
+
+  window.addEventListener('beforeunload', () => { detecting = false; if (timer) clearInterval(timer); stopCamera(); });
+</script>
+</body>
+</html>

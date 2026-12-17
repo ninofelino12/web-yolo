@@ -207,7 +207,9 @@
       logList.innerHTML = recs.map((r) => {
         const cls = r.category === 'person' ? 'cat-person' : (r.category === 'animal' ? 'cat-animal' : '');
         const t = new Date(r.timestamp).toLocaleTimeString();
-        return '<li class="' + cls + '">' + t + ' — ' + (r.label || r.category) + '</li>';
+        const imgSrc = r.image ? URL.createObjectURL(r.image) : '';
+        const imgTag = imgSrc ? '<img src="' + imgSrc + '" style="width:48px;height:48px;object-fit:cover;border-radius:6px;margin-right:8px;vertical-align:middle">' : '';
+        return '<li class="' + cls + '">' + imgTag + t + ' — ' + (r.label || r.category) + '</li>';
       }).join('');
     } catch (e) {}
   }
@@ -284,6 +286,7 @@
             label: data.label,
             raw_label: data.raw_label,
             score: data.score,
+            image: blob,
             synced: false,
             createdAt: Date.now()
           };
@@ -330,6 +333,8 @@
     detecting = true;
     toggle.textContent = 'Stop Deteksi';
     status.textContent = 'Deteksi aktif...';
+    // kirim pesan ke Discord hub saat mulai deteksi
+    fetch('/api/discord', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message: 'Deteksi dimulai' }) }).catch(() => {});
     timer = setInterval(detectOnce, 700);
     detectOnce();
   });

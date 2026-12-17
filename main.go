@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"encoding/json"
+	"fmt"
 	"errors"
 	"io"
 	"log"
@@ -27,6 +29,7 @@ func main() {
 	mux.HandleFunc("GET /", staticHandler)
 	mux.HandleFunc("GET /api/health", healthHandler)
 	mux.HandleFunc("POST /api/detect", detectHandler)
+	mux.HandleFunc("POST /api/discord", discordHandler)
 
 	port := os.Getenv("PORT")
 	if port == "" {
@@ -92,6 +95,43 @@ func staticHandler(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("cache-control", "public, max-age=86400")
 	}
 	_, _ = w.Write(data)
+}
+
+// discordHandler mengirim pesan ke Discord webhook (DISCORD_WEBHOOK_URL).
+func discordHandler(w http.ResponseWriter, r *http.Request) {
+	var payload struct {
+		Message string `json:"message"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&payload)
+	msg := strings.TrimSpace(payload.Message)
+	if msg == "" {
+		msg = "Deteksi dimulai"
+	}
+	webhook := strings.TrimSpace(os.Getenv("DISCORD_WEBHOOK_URL"))
+	if webhook == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"sent": false, "reason": "DISCORD_WEBHOOK_URL belum diatur"})
+		return
+	}
+	body, _ := json.Marshal(map[string]string{"content": msg})
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, webhook, bytes.NewReader(body))
+	if err != nil {
+		writeErrorStatus(w, http.StatusBadGateway, err)
+		return
+	}
+	req.Header.Set("content-type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		writeErrorStatus(w, http.StatusBadGateway, err)
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		writeErrorStatus(w, http.StatusBadGateway, fmt.Errorf("discord HTTP %d", resp.StatusCode))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sent": true})
 }
 
 func healthHandler(w http.ResponseWriter, _ *http.Request) {

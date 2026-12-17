@@ -22,6 +22,10 @@ var webFiles embed.FS
 
 type server struct{}
 
+type modelOverrideCtxKey string
+
+const modelOverrideKey modelOverrideCtxKey = "model"
+
 func main() {
 	_ = godotenv.Load(".env")
 
@@ -29,6 +33,7 @@ func main() {
 	mux.HandleFunc("GET /", staticHandler)
 	mux.HandleFunc("GET /api/health", healthHandler)
 	mux.HandleFunc("POST /api/detect", detectHandler)
+	mux.HandleFunc("GET /api/models", modelsHandler)
 	mux.HandleFunc("POST /api/discord", discordHandler)
 
 	port := os.Getenv("PORT")
@@ -134,6 +139,63 @@ func discordHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"sent": true})
 }
 
+// modelsHandler mengembalikan daftar model gratis dari OpenRouter.
+func modelsHandler(w http.ResponseWriter, r *http.Request) {
+	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://openrouter.ai/api/v1/models", nil)
+	if err != nil {
+		writeErrorStatus(w, http.StatusBadGateway, err)
+		return
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		writeErrorStatus(w, http.StatusBadGateway, err)
+		return
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 20<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		writeErrorStatus(w, http.StatusBadGateway, fmt.Errorf("openrouter models HTTP %d", resp.StatusCode))
+		return
+	}
+	var orResp struct {
+		Data []struct {
+			ID      string `json:"id"`
+			Name    string `json:"name"`
+			Pricing struct {
+				Prompt string `json:"prompt"`
+			} `json:"pricing"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &orResp); err != nil {
+		writeErrorStatus(w, http.StatusBadGateway, err)
+		return
+	}
+	type modelInfo struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+		Free bool   `json:"free"`
+	}
+	models := make([]modelInfo, 0)
+	for _, m := range orResp.Data {
+		free := m.Pricing.Prompt == "0" || strings.HasSuffix(m.ID, ":free") || strings.Contains(strings.ToLower(m.Name), "free")
+		if !free {
+			continue
+		}
+		if q != "" && !strings.Contains(strings.ToLower(m.ID), q) && !strings.Contains(strings.ToLower(m.Name), q) {
+			continue
+		}
+		name := m.Name
+		if name == "" {
+			name = m.ID
+		}
+		models = append(models, modelInfo{ID: m.ID, Name: name, Free: true})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"models": models})
+}
+
 func healthHandler(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
@@ -152,6 +214,11 @@ func detectHandler(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
+	if m := strings.TrimSpace(r.Header.Get("X-Model")); m != "" {
+		ctx = context.WithValue(ctx, modelOverrideKey, m)
+	} else if m := strings.TrimSpace(r.URL.Query().Get("model")); m != "" {
+		ctx = context.WithValue(ctx, modelOverrideKey, m)
+	}
 
 	result, err := DetectFrame(ctx, data)
 	if err != nil {

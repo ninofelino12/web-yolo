@@ -49,11 +49,36 @@
     .log li { padding: 6px 8px; border-bottom: 1px solid #1e293b; font-size: 13px; }
     .log .cat-person { color: #fca5a5; }
     .log .cat-animal { color: #86efac; }
+    .topbar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+    .topbar h1 { margin: 0; flex: 1; font-size: 18px; }
+    .icon-btn { background: #334155; color: #fff; border: 0; border-radius: 8px; padding: 8px 12px; cursor: pointer; font-size: 18px; }
+    .model-label { font-size: 12px; color: #94a3b8; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .panel { position: fixed; top: 0; right: 0; bottom: 0; width: 85%; max-width: 360px; background: #1e293b; z-index: 20; padding: 16px; overflow: auto; box-shadow: -4px 0 20px rgba(0,0,0,.4); }
+    .panel-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+    .panel-header h2 { margin: 0; font-size: 18px; }
+    #modelSearch { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #e2e8f0; margin-bottom: 12px; box-sizing: border-box; }
+    .model-list { list-style: none; padding: 0; margin: 0; }
+    .model-list li { padding: 10px 8px; border-bottom: 1px solid #334155; cursor: pointer; font-size: 13px; }
+    .model-list li:hover { background: #334155; }
+    .model-list li.selected { background: #2563eb; }
+    .model-list .model-id { display: block; color: #94a3b8; font-size: 11px; }
   </style>
 </head>
 <body>
 <main>
-  <h1>Deteksi Orang &amp; Binatang</h1>
+  <div class="topbar">
+    <button id="hamburger" class="icon-btn" aria-label="Menu">☰</button>
+    <h1>Deteksi Orang &amp; Binatang</h1>
+    <span id="modelLabel" class="model-label">Model: openrouter/free</span>
+  </div>
+  <div id="modelPanel" class="panel" hidden>
+    <div class="panel-header">
+      <h2>AI gratisan</h2>
+      <button id="closePanel" class="icon-btn">✕</button>
+    </div>
+    <input id="modelSearch" type="search" placeholder="Cari model AI..." autocomplete="off">
+    <ul id="modelList" class="model-list"></ul>
+  </div>
   <div class="video-wrap">
     <video id="video" autoplay playsinline muted></video>
     <div id="badge" class="badge"></div>
@@ -86,12 +111,19 @@
   const syncBtn = document.getElementById('syncBtn');
   const logList = document.getElementById('logList');
   const logCount = document.getElementById('logCount');
+  const hamburger = document.getElementById('hamburger');
+  const modelPanel = document.getElementById('modelPanel');
+  const closePanel = document.getElementById('closePanel');
+  const modelSearch = document.getElementById('modelSearch');
+  const modelList = document.getElementById('modelList');
+  const modelLabel = document.getElementById('modelLabel');
 
   let stream = null;
   let facingMode = 'environment';
   let detecting = false;
   let timer = null;
   let lastSpoken = '';
+  let selectedModel = localStorage.getItem('selectedModel') || 'openrouter/free';
 
   // ---- IndexedDB ----
   const DB_NAME = 'cam-detector-db';
@@ -238,6 +270,32 @@
     if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
   }
 
+  function updateModelLabel() {
+    modelLabel.textContent = 'Model: ' + selectedModel;
+  }
+  async function loadModels(q) {
+    try {
+      const url = '/api/models' + (q ? ('?q=' + encodeURIComponent(q)) : '');
+      const resp = await fetch(url);
+      const data = await resp.json();
+      const models = data.models || [];
+      modelList.innerHTML = models.map((m) => {
+        const sel = m.id === selectedModel ? 'selected' : '';
+        return '<li class="' + sel + '" data-id="' + m.id + '">' + m.name + '<span class="model-id">' + m.id + '</span></li>';
+      }).join('');
+      modelList.querySelectorAll('li').forEach((li) => {
+        li.addEventListener('click', () => {
+          selectedModel = li.getAttribute('data-id');
+          localStorage.setItem('selectedModel', selectedModel);
+          updateModelLabel();
+          modelPanel.hidden = true;
+          loadModels(modelSearch.value);
+        });
+      });
+    } catch (e) {
+      modelList.innerHTML = '<li>Gagal memuat model</li>';
+    }
+  }
   function showBadge(category, label) {
     if (!label) { badge.style.display = 'none'; return; }
     badge.textContent = label;
@@ -264,7 +322,9 @@
     const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.75));
     if (!blob) return;
     try {
-      const resp = await fetch('/api/detect', { method: 'POST', body: blob, headers: { 'content-type': 'image/jpeg' } });
+      const headers = { 'content-type': 'image/jpeg' };
+      if (selectedModel) headers['X-Model'] = selectedModel;
+      const resp = await fetch('/api/detect', { method: 'POST', body: blob, headers });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || 'gagal');
       showBadge(data.category, data.label);
@@ -347,6 +407,11 @@
   });
 
   syncBtn.addEventListener('click', () => { syncPending(); });
+
+  hamburger.addEventListener('click', () => { modelPanel.hidden = false; loadModels(modelSearch.value); });
+  closePanel.addEventListener('click', () => { modelPanel.hidden = true; });
+  modelSearch.addEventListener('input', () => { loadModels(modelSearch.value); });
+  updateModelLabel();
 
   window.addEventListener('beforeunload', () => { detecting = false; if (timer) clearInterval(timer); stopCamera(); });
 </script>

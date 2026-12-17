@@ -218,6 +218,9 @@ func detectWithOpenRouter(ctx context.Context, apiKey, mime string, image []byte
 	if model == "" {
 		model = "openrouter/free"
 	}
+	if v, ok := ctx.Value(modelOverrideKey).(string); ok && strings.TrimSpace(v) != "" {
+		model = strings.TrimSpace(v)
+	}
 
 	prompt := `Analyze this image. Determine whether the main object is a person, an animal, or none.
 Return ONLY valid JSON with this format:

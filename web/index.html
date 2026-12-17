@@ -4,6 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>cam-detector — Deteksi Orang &amp; Binatang</title>
+  <link rel="manifest" href="/manifest.json">
+  <meta name="theme-color" content="#0f172a">
+  <script src="/firebase-config.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
   <meta name="description" content="Aplikasi web deteksi orang dan binatang via kamera HP. Orang ditandai maling (merah), binatang ditampilkan namanya (hijau).">
   <meta property="og:type" content="website">
   <meta property="og:title" content="cam-detector — Deteksi Orang &amp; Binatang">
@@ -36,6 +41,14 @@
     button:disabled { opacity: 0.5; cursor: not-allowed; }
     .status { margin-top: 10px; font-size: 14px; color: #94a3b8; min-height: 18px; }
     canvas { display: none; }
+    .syncbar { margin-top: 8px; font-size: 13px; color: #94a3b8; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .syncbar button.small { flex: 0 0 auto; padding: 6px 10px; font-size: 12px; }
+    .log { margin-top: 12px; color: #94a3b8; }
+    .log summary { cursor: pointer; }
+    .log ul { list-style: none; padding: 0; margin: 8px 0 0; max-height: 200px; overflow: auto; }
+    .log li { padding: 6px 8px; border-bottom: 1px solid #1e293b; font-size: 13px; }
+    .log .cat-person { color: #fca5a5; }
+    .log .cat-animal { color: #86efac; }
   </style>
 </head>
 <body>
@@ -50,6 +63,14 @@
     <button id="switch" class="secondary">Ganti Kamera</button>
   </div>
   <div id="status" class="status">Tekan Mulai Deteksi untuk memulai.</div>
+  <div class="syncbar">
+    <span id="conn">Offline</span> · <span id="pending">0 pending</span>
+    <button id="syncBtn" class="secondary small">Sinkronkan</button>
+  </div>
+  <details class="log">
+    <summary>Riwayat deteksi (<span id="logCount">0</span>)</summary>
+    <ul id="logList"></ul>
+  </details>
   <canvas id="canvas"></canvas>
 </main>
 <script>
@@ -60,11 +81,148 @@
   const status = document.getElementById('status');
   const toggle = document.getElementById('toggle');
   const switchBtn = document.getElementById('switch');
+  const connEl = document.getElementById('conn');
+  const pendingEl = document.getElementById('pending');
+  const syncBtn = document.getElementById('syncBtn');
+  const logList = document.getElementById('logList');
+  const logCount = document.getElementById('logCount');
 
   let stream = null;
   let facingMode = 'environment';
   let detecting = false;
   let timer = null;
+
+  // ---- IndexedDB ----
+  const DB_NAME = 'cam-detector-db';
+  const DB_VERSION = 1;
+  const STORE = 'records';
+  function openDB() {
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open(DB_NAME, DB_VERSION);
+      req.onupgradeneeded = (e) => {
+        const db = e.target.result;
+        if (!db.objectStoreNames.contains(STORE)) {
+          const s = db.createObjectStore(STORE, { keyPath: 'id', autoIncrement: true });
+          s.createIndex('synced', 'synced');
+        }
+      };
+      req.onsuccess = (e) => resolve(e.target.result);
+      req.onerror = (e) => reject(e.target.error);
+    });
+  }
+  async function addRecord(rec) {
+    const db = await openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE, 'readwrite');
+      const r = tx.objectStore(STORE).add(rec);
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+    });
+  }
+  async function getPending() {
+    const db = await openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE, 'readonly');
+      const idx = tx.objectStore(STORE).index('synced');
+      const r = idx.getAll(IDBKeyRange.only(false));
+      r.onsuccess = () => resolve(r.result || []);
+      r.onerror = () => reject(r.error);
+    });
+  }
+  async function markSynced(id) {
+    const db = await openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE, 'readwrite');
+      const store = tx.objectStore(STORE);
+      const g = store.get(id);
+      g.onsuccess = () => {
+        const rec = g.result;
+        if (rec) { rec.synced = true; store.put(rec); }
+        resolve();
+      };
+      g.onerror = () => reject(g.error);
+    });
+  }
+  async function getAllRecords() {
+    const db = await openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE, 'readonly');
+      const r = tx.objectStore(STORE).getAll();
+      r.onsuccess = () => resolve((r.result || []).reverse().slice(0, 50));
+      r.onerror = () => reject(r.error);
+    });
+  }
+
+  // ---- Firebase ----
+  let fsDb = null;
+  let firebaseReady = false;
+  function initFirebase() {
+    try {
+      if (!window.FIREBASE_CONFIG || !window.FIREBASE_CONFIG.apiKey || window.FIREBASE_CONFIG.apiKey.startsWith('YOUR')) {
+        return false;
+      }
+      if (!firebase.apps.length) firebase.initializeApp(window.FIREBASE_CONFIG);
+      fsDb = firebase.firestore();
+      fsDb.enablePersistence({ synchronizeTabs: true }).catch(() => {});
+      firebaseReady = true;
+      return true;
+    } catch (e) {
+      console.error('firebase init failed', e);
+      return false;
+    }
+  }
+
+  async function syncPending() {
+    if (!fsDb || !navigator.onLine) return;
+    const pending = await getPending();
+    for (const rec of pending) {
+      try {
+        await fsDb.collection('cctv').add({
+          timestamp: rec.timestamp,
+          category: rec.category,
+          label: rec.label,
+          raw_label: rec.raw_label,
+          score: rec.score,
+          createdAt: rec.createdAt
+        });
+        await markSynced(rec.id);
+      } catch (e) {
+        console.error('sync failed', e);
+      }
+    }
+    await refreshLog();
+    updateSyncStatus();
+  }
+
+  function updateSyncStatus() {
+    connEl.textContent = navigator.onLine ? 'Online' : 'Offline';
+    getPending().then((p) => { pendingEl.textContent = p.length + ' pending'; }).catch(() => {});
+  }
+
+  async function refreshLog() {
+    try {
+      const recs = await getAllRecords();
+      logCount.textContent = recs.length;
+      logList.innerHTML = recs.map((r) => {
+        const cls = r.category === 'person' ? 'cat-person' : (r.category === 'animal' ? 'cat-animal' : '');
+        const t = new Date(r.timestamp).toLocaleTimeString();
+        return '<li class="' + cls + '">' + t + ' — ' + (r.label || r.category) + '</li>';
+      }).join('');
+    } catch (e) {}
+  }
+
+  window.addEventListener('online', () => { updateSyncStatus(); syncPending(); });
+  window.addEventListener('offline', updateSyncStatus);
+
+  // ---- Service worker ----
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  }
+
+  initFirebase();
+  updateSyncStatus();
+  refreshLog();
+  setInterval(updateSyncStatus, 5000);
 
   async function startCamera() {
     if (stream) { stream.getTracks().forEach(t => t.stop()); }
@@ -97,6 +255,37 @@
       if (!resp.ok) throw new Error(data.error || 'gagal');
       showBadge(data.category, data.label);
       status.textContent = data.category === 'none' ? 'Tidak ada objek' : (data.category + ' (' + (data.score||0).toFixed(2) + ')');
+      // simpan ke IndexedDB + sync Firestore (hanya jika ada objek)
+      if (data.category !== 'none') {
+        try {
+          const rec = {
+            timestamp: new Date().toISOString(),
+            category: data.category,
+            label: data.label,
+            raw_label: data.raw_label,
+            score: data.score,
+            synced: false,
+            createdAt: Date.now()
+          };
+          const id = await addRecord(rec);
+          rec.id = id;
+          if (fsDb && navigator.onLine) {
+            try {
+              await fsDb.collection('cctv').add({
+                timestamp: rec.timestamp,
+                category: rec.category,
+                label: rec.label,
+                raw_label: rec.raw_label,
+                score: rec.score,
+                createdAt: rec.createdAt
+              });
+              await markSynced(id);
+            } catch (e) { console.error(e); }
+          }
+          await refreshLog();
+          updateSyncStatus();
+        } catch (e) { console.error(e); }
+      }
     } catch (e) {
       status.textContent = 'Error: ' + e.message;
     }
@@ -130,6 +319,8 @@
       try { await startCamera(); } catch (e) { status.textContent = 'Gagal ganti kamera: ' + e.message; }
     }
   });
+
+  syncBtn.addEventListener('click', () => { syncPending(); });
 
   window.addEventListener('beforeunload', () => { detecting = false; if (timer) clearInterval(timer); stopCamera(); });
 </script>

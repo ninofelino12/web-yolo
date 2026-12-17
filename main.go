@@ -24,8 +24,7 @@ func main() {
 	_ = godotenv.Load(".env")
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /", indexHandler)
-	mux.HandleFunc("GET /og-image.png", ogImageHandler)
+	mux.HandleFunc("GET /", staticHandler)
 	mux.HandleFunc("GET /api/health", healthHandler)
 	mux.HandleFunc("POST /api/detect", detectHandler)
 
@@ -40,34 +39,58 @@ func main() {
 	}
 }
 
-func indexHandler(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/" {
+func staticHandler(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimPrefix(r.URL.Path, "/")
+	if path == "" {
+		path = "index.html"
+	}
+	// prevent traversal
+	clean := path
+	if strings.Contains(clean, "..") {
 		http.NotFound(w, r)
 		return
 	}
-	data, err := webFiles.ReadFile("web/index.html")
+	data, err := webFiles.ReadFile("web/" + clean)
 	if err != nil {
-		http.Error(w, "static file tidak tersedia", http.StatusInternalServerError)
+		// SPA fallback to index.html
+		data, err = webFiles.ReadFile("web/index.html")
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		clean = "index.html"
+	}
+	if clean == "index.html" {
+		scheme := "http"
+		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+			scheme = "https"
+		}
+		base := scheme + "://" + r.Host
+		html := strings.ReplaceAll(string(data), "{{BASE_URL}}", base)
+		w.Header().Set("content-type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(html))
 		return
 	}
-	scheme := "http"
-	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
-		scheme = "https"
+	// content type by extension
+	ct := "application/octet-stream"
+	switch {
+	case strings.HasSuffix(clean, ".png"):
+		ct = "image/png"
+	case strings.HasSuffix(clean, ".jpg"), strings.HasSuffix(clean, ".jpeg"):
+		ct = "image/jpeg"
+	case strings.HasSuffix(clean, ".js"):
+		ct = "application/javascript; charset=utf-8"
+	case strings.HasSuffix(clean, ".json"):
+		ct = "application/json; charset=utf-8"
+	case strings.HasSuffix(clean, ".css"):
+		ct = "text/css; charset=utf-8"
+	case strings.HasSuffix(clean, ".html"):
+		ct = "text/html; charset=utf-8"
 	}
-	base := scheme + "://" + r.Host
-	html := strings.ReplaceAll(string(data), "{{BASE_URL}}", base)
-	w.Header().Set("content-type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(html))
-}
-
-func ogImageHandler(w http.ResponseWriter, r *http.Request) {
-	data, err := webFiles.ReadFile("web/og-image.png")
-	if err != nil {
-		http.NotFound(w, r)
-		return
+	w.Header().Set("content-type", ct)
+	if strings.HasPrefix(clean, "og-image") {
+		w.Header().Set("cache-control", "public, max-age=86400")
 	}
-	w.Header().Set("content-type", "image/png")
-	w.Header().Set("cache-control", "public, max-age=86400")
 	_, _ = w.Write(data)
 }
 

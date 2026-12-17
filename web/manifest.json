@@ -1,0 +1,12 @@
+{
+  "name": "cam-detector",
+  "short_name": "cam-detector",
+  "description": "Deteksi orang dan binatang via kamera HP",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "icons": [
+    { "src": "/og-image.png", "sizes": "1392x752", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

@@ -15,7 +15,7 @@ import (
 	"github.com/joho/godotenv"
 )
 
-//go:embed web/index.html
+//go:embed web/*
 var webFiles embed.FS
 
 type server struct{}
@@ -25,6 +25,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", indexHandler)
+	mux.HandleFunc("GET /og-image.png", ogImageHandler)
 	mux.HandleFunc("GET /api/health", healthHandler)
 	mux.HandleFunc("POST /api/detect", detectHandler)
 
@@ -49,7 +50,24 @@ func indexHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "static file tidak tersedia", http.StatusInternalServerError)
 		return
 	}
+	scheme := "http"
+	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		scheme = "https"
+	}
+	base := scheme + "://" + r.Host
+	html := strings.ReplaceAll(string(data), "{{BASE_URL}}", base)
 	w.Header().Set("content-type", "text/html; charset=utf-8")
+	_, _ = w.Write([]byte(html))
+}
+
+func ogImageHandler(w http.ResponseWriter, r *http.Request) {
+	data, err := webFiles.ReadFile("web/og-image.png")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("content-type", "image/png")
+	w.Header().Set("cache-control", "public, max-age=86400")
 	_, _ = w.Write(data)
 }
 

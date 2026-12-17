@@ -91,6 +91,7 @@
   let facingMode = 'environment';
   let detecting = false;
   let timer = null;
+  let lastSpoken = '';
 
   // ---- IndexedDB ----
   const DB_NAME = 'cam-detector-db';
@@ -242,6 +243,17 @@
     badge.style.display = 'block';
   }
 
+  function speak(text) {
+    if (!('speechSynthesis' in window)) return;
+    try {
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = 'id-ID';
+      u.rate = 1;
+      window.speechSynthesis.speak(u);
+    } catch (e) {}
+  }
+
   async function detectOnce() {
     if (!detecting || !video.videoWidth) return;
     canvas.width = video.videoWidth;
@@ -255,6 +267,14 @@
       if (!resp.ok) throw new Error(data.error || 'gagal');
       showBadge(data.category, data.label);
       status.textContent = data.category === 'none' ? 'Tidak ada objek' : (data.category + ' (' + (data.score||0).toFixed(2) + ')');
+      // bunyi perubahan deteksi
+      if (data.category === 'person') {
+        if (lastSpoken !== 'person') { speak('maling'); lastSpoken = 'person'; }
+      } else if (data.category === 'animal' && /kucing|cat|kitty/i.test(data.label || '')) {
+        if (lastSpoken !== 'cat') { speak('meong'); lastSpoken = 'cat'; }
+      } else if (data.category === 'none') {
+        lastSpoken = '';
+      }
       // simpan ke IndexedDB + sync Firestore (hanya jika ada objek)
       if (data.category !== 'none') {
         try {
@@ -295,6 +315,7 @@
     if (detecting) {
       detecting = false;
       clearInterval(timer); timer = null;
+      lastSpoken = '';
       toggle.textContent = 'Mulai Deteksi';
       status.textContent = 'Deteksi dihentikan.';
       showBadge('none', '');

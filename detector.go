@@ -77,6 +77,12 @@ func DetectFrame(ctx context.Context, image []byte) (DetectionResult, error) {
 		return DetectionResult{Category: "none"}, fmt.Errorf("format gambar tidak didukung")
 	}
 
+	// OpenRouter (free provider) bila OPENROUTER_API_KEY tersedia.
+	orKey := strings.TrimSpace(os.Getenv("OPENROUTER_API_KEY"))
+	if orKey != "" {
+		return detectWithOpenRouter(ctx, orKey, mime, image)
+	}
+
 	apiKey := strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
 	if apiKey == "" {
 		// Coba felino-mod chatbot sebagai adapter placeholder.
@@ -181,6 +187,114 @@ Kembalikan HANYA JSON valid dengan format:
 			rawLabel = "person"
 		} else if category == "none" {
 			rawLabel = ""
+		}
+	}
+
+	alert := MapLabelToAlert(rawLabel)
+	if category == "person" {
+		alert = "maling"
+	}
+	if category == "none" {
+		alert = ""
+		rawLabel = ""
+	}
+
+	score := parsed.Score
+	if score <= 0 {
+		score = 0.9
+	}
+
+	return DetectionResult{
+		Category: category,
+		Label:    alert,
+		RawLabel: rawLabel,
+		Score:    score,
+	}, nil
+}
+
+// detectWithOpenRouter memakai OpenRouter chat completions (model gratis).
+func detectWithOpenRouter(ctx context.Context, apiKey, mime string, image []byte) (DetectionResult, error) {
+	model := strings.TrimSpace(os.Getenv("OPENROUTER_MODEL"))
+	if model == "" {
+		model = "openrouter/free"
+	}
+
+	prompt := `Analyze this image. Determine whether the main object is a person, an animal, or none.
+Return ONLY valid JSON with this format:
+{"category":"person|animal|none","label":"if person: person; if animal: animal name in English; if none: empty","score":<number 0-1>}`
+
+	b64 := base64.StdEncoding.EncodeToString(image)
+	body := map[string]any{
+		"model": model,
+		"messages": []map[string]any{
+			{
+				"role": "user",
+				"content": []map[string]any{
+					{"type": "text", "text": prompt},
+					{"type": "image_url", "image_url": map[string]string{
+						"url": "data:" + mime + ";base64," + b64,
+					}},
+				},
+			},
+		},
+	}
+	payload, _ := json.Marshal(body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://openrouter.ai/api/v1/chat/completions", bytes.NewReader(payload))
+	if err != nil {
+		return DetectionResult{Category: "none"}, err
+	}
+	req.Header.Set("content-type", "application/json")
+	req.Header.Set("authorization", "Bearer "+apiKey)
+	req.Header.Set("HTTP-Referer", "https://web-yolo.vercel.app")
+	req.Header.Set("X-Title", "cam-detector")
+
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return DetectionResult{Category: "none"}, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return DetectionResult{Category: "none"}, fmt.Errorf("openrouter HTTP %d: %s", resp.StatusCode, string(raw))
+	}
+
+	var orResp struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(raw, &orResp); err != nil {
+		return DetectionResult{Category: "none"}, err
+	}
+	if len(orResp.Choices) == 0 {
+		return DetectionResult{Category: "none"}, fmt.Errorf("openrouter: tidak ada choice")
+	}
+	text := strings.TrimSpace(orResp.Choices[0].Message.Content)
+
+	var parsed struct {
+		Category string  `json:"category"`
+		Label    string  `json:"label"`
+		Score    float64 `json:"score"`
+	}
+	if err := json.Unmarshal([]byte(text), &parsed); err != nil {
+		start := strings.Index(text, "{")
+		end := strings.LastIndex(text, "}")
+		if start >= 0 && end > start {
+			_ = json.Unmarshal([]byte(text[start:end+1]), &parsed)
+		}
+	}
+
+	category := strings.ToLower(strings.TrimSpace(parsed.Category))
+	if category != "person" && category != "animal" && category != "none" {
+		category = "none"
+	}
+	rawLabel := strings.TrimSpace(parsed.Label)
+	if rawLabel == "" {
+		if category == "person" {
+			rawLabel = "person"
 		}
 	}
 
